@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Enterprise - Auto Scroll & Chat Cleaner
 // @namespace    http://tampermonkey.net/
-// @version      6.0
-// @description  ปุ่มเลื่อนลงล่างอัตโนมัติ (div.chat-mode-scroller) + Auto ซ่อน div.turn[data-turn-id] เหลือ 3 รอบล่าสุด
+// @version      7.0
+// @description  เลื่อนลงอัตโนมัติเมื่อกด Enter + หยุดเองเมื่อเลื่อนเมาส์ขึ้น + ซ่อนแชทเก่าเหลือ 3 รอบล่าสุด
 // @match        *://*vertexaisearch.cloud.google/*
 // @grant        none
 // ==/UserScript==
@@ -13,7 +13,7 @@
     if (window.top !== window.self) return;
     if (location.href.indexOf('vertexaisearch') === -1) return;
 
-    const KEEP_LAST_TURNS = 3; // จำนวนรอบแชท (div.turn) ล่าสุดที่ต้องการเหลือไว้
+    const KEEP_LAST_TURNS = 3;
 
     let scrollTimer = null;
     let cleanTimer = null;
@@ -38,9 +38,9 @@
         boxShadow: '0 4px 12px rgba(0,0,0,0.35)'
     });
 
-    // ปุ่มที่ 2: Auto ซ่อนแชทเก่า (div.turn)
+    // ปุ่มที่ 2: Auto ซ่อนแชทเก่า
     const cleanBtn = document.createElement('button');
-    cleanBtn.textContent = '🧹 Auto ลบแชทเก่า: ปิด (เหลือ ' + KEEP_LAST_TURNS + ' รอบ)';
+    cleanBtn.textContent = '🧹 Auto ลบแชทเก่า: ปิด (แสดงครบทั้งหมด)';
     Object.assign(cleanBtn.style, {
         position: 'fixed',
         bottom: '72px',
@@ -58,34 +58,28 @@
         boxShadow: '0 4px 12px rgba(0,0,0,0.35)'
     });
 
-    // =========================================================
-    // ฟังก์ชันค้นหา Element ทะลุทุกชั้น #shadow-root
-    // =========================================================
+    // ค้นหา Element ทะลุทุกชั้น #shadow-root
     function querySelectorAllDeep(selector, root = document) {
         const results = [];
-
         const walk = (node) => {
-            if (!node) return;
-            if (node.querySelectorAll) {
-                const matched = node.querySelectorAll(selector);
-                for (let i = 0; i < matched.length; i++) {
-                    results.push(matched[i]);
-                }
-                const all = node.querySelectorAll('*');
-                for (let i = 0; i < all.length; i++) {
-                    if (all[i].shadowRoot) {
-                        walk(all[i].shadowRoot);
-                    }
+            if (!node || !node.querySelectorAll) return;
+            const matched = node.querySelectorAll(selector);
+            for (let i = 0; i < matched.length; i++) {
+                results.push(matched[i]);
+            }
+            const all = node.querySelectorAll('*');
+            for (let i = 0; i < all.length; i++) {
+                if (all[i].shadowRoot) {
+                    walk(all[i].shadowRoot);
                 }
             }
         };
-
         walk(root);
         return results;
     }
 
     // =========================================================
-    // 1. ระบบเลื่อนลงล่างสุด (จับ div.chat-mode-scroller โดยตรง!)
+    // 1. ระบบเลื่อนลงล่างสุด + เปิดเมื่อกด Enter + หยุดเมื่อเลื่อนเมาส์ขึ้น
     // =========================================================
     function scrollChatToBottom() {
         const scrollers = querySelectorAllDeep('.chat-mode-scroller');
@@ -98,14 +92,22 @@
             }
             return;
         }
-        // สำรองกรณีหน้าจออยู่ในโหมด Full-page scroll
         window.scrollTo({
             top: document.documentElement.scrollHeight,
             behavior: 'smooth'
         });
     }
 
+    function startScroll() {
+        scrollChatToBottom();
+        if (scrollTimer) return;
+        scrollBtn.textContent = '⏹️ หยุดเลื่อน';
+        scrollBtn.style.background = '#dc2626';
+        scrollTimer = setInterval(scrollChatToBottom, 700);
+    }
+
     function stopScroll() {
+        if (!scrollTimer) return;
         clearInterval(scrollTimer);
         scrollTimer = null;
         scrollBtn.textContent = '⬇️ เลื่อนลงล่าง';
@@ -115,20 +117,59 @@
     scrollBtn.addEventListener('click', () => {
         if (scrollTimer) {
             stopScroll();
-            return;
+        } else {
+            startScroll();
         }
-        scrollBtn.textContent = '⏹️ หยุดเลื่อน';
-        scrollBtn.style.background = '#dc2626';
-
-        scrollChatToBottom();
-        scrollTimer = setInterval(scrollChatToBottom, 700);
     });
 
+    // หยุดเลื่อนอัตโนมัติทันที เมื่อหมุนลูกกลิ้งเมาส์ขึ้น
+    window.addEventListener('wheel', (e) => {
+        if (scrollTimer && e.deltaY < 0) {
+            stopScroll();
+        }
+    }, { capture: true, passive: true });
+
+    // เช็กว่าจุดที่พิมพ์เป็นกล่องข้อความแชท (รองรับ Shadow DOM)
+    function isEditableTarget(el) {
+        let cur = el;
+        while (cur && cur !== document) {
+            const tag = cur.tagName;
+            if (
+                tag === 'TEXTAREA' ||
+                (tag === 'INPUT' && cur.type !== 'button' && cur.type !== 'checkbox' && cur.type !== 'radio') ||
+                cur.isContentEditable ||
+                (cur.getAttribute && (
+                    cur.getAttribute('contenteditable') === 'true' ||
+                    cur.getAttribute('role') === 'textbox'
+                ))
+            ) {
+                return true;
+            }
+            cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+        }
+        return false;
+    }
+
+    // ดักการกดปุ่มคีย์บอร์ดใน Capture Phase เพื่อไม่ให้ถูกบล็อกโดย Shadow DOM
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && scrollTimer) {
+            stopScroll();
+            return;
+        }
+
+        // กด Enter โดยไม่กด Shift ค้างไว้ -> เริ่มเลื่อนลงล่างสุดอัตโนมัติ
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            const realTarget = (e.composedPath && e.composedPath()[0]) || e.target;
+            if (isEditableTarget(realTarget)) {
+                setTimeout(startScroll, 120);
+            }
+        }
+    }, true);
+
     // =========================================================
-    // 2. ระบบซ่อนแชทเก่า จับ div.turn[data-turn-id] โดยตรง 100%!
+    // 2. ระบบซ่อนแชทเก่า เหลือ 3 รอบล่าสุด (div.turn[data-turn-id])
     // =========================================================
     function cleanOldTurns() {
-        // จับ <div class="turn" data-turn-id="..."> ใน ucs-conversation -> #shadow-root -> div.main
         const turns = querySelectorAllDeep('div.turn[data-turn-id]');
         if (turns.length === 0) {
             updateCleanBtnUI(0, 0);
@@ -141,13 +182,11 @@
         for (let i = 0; i < turns.length; i++) {
             const turnEl = turns[i];
             if (i < keepStartIndex) {
-                // รอบเก่าเกิน 3 รอบล่าสุด -> ซ่อนและตัดการคำนวณ Layout ทันทีเพื่อความลื่น
                 if (turnEl.style.display !== 'none') {
                     turnEl.style.setProperty('display', 'none', 'important');
                 }
                 hiddenCount++;
             } else {
-                // 3 รอบล่าสุด -> แสดงผลตามปกติ
                 if (turnEl.style.display === 'none') {
                     turnEl.style.removeProperty('display');
                 }
@@ -157,7 +196,6 @@
         updateCleanBtnUI(hiddenCount, turns.length - hiddenCount);
     }
 
-    // คืนค่าแสดงแชททั้งหมดเมื่อกดปิดปุ่ม Auto (หรือถ้าอยากให้ซ่อนค้างไว้ก็ปรับได้)
     function restoreAllTurns() {
         const turns = querySelectorAllDeep('div.turn[data-turn-id]');
         for (const turnEl of turns) {
@@ -172,7 +210,7 @@
             cleanBtn.textContent = `🧹 Auto ลบแชทเก่า: เปิด (ซ่อน ${hiddenCount} / เหลือ ${visibleCount})`;
             cleanBtn.style.background = '#059669';
         } else {
-            cleanBtn.textContent = `🧹 Auto ลบแชทเก่า: ปิด (แสดงครบทั้งหมด)`;
+            cleanBtn.textContent = '🧹 Auto ลบแชทเก่า: ปิด (แสดงครบทั้งหมด)';
             cleanBtn.style.background = '#4b5563';
         }
     }
@@ -181,16 +219,12 @@
         if (cleanTimer) {
             clearInterval(cleanTimer);
             cleanTimer = null;
-            restoreAllTurns(); // กดปิดปุ๊บ เรียกแชทเก่ากลับมาดูได้ทันทีโดยไม่ต้องรีเฟรช!
+            restoreAllTurns();
             updateCleanBtnUI();
             return;
         }
         cleanOldTurns();
         cleanTimer = setInterval(cleanOldTurns, 1200);
-    });
-
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && scrollTimer) stopScroll();
     });
 
     const mountButtons = () => {
