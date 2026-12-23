@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Enterprise - Auto Scroll & Chat Cleaner
 // @namespace    http://tampermonkey.net/
-// @version      7.0
-// @description  เลื่อนลงอัตโนมัติเมื่อกด Enter + หยุดเองเมื่อเลื่อนเมาส์ขึ้น + ซ่อนแชทเก่าเหลือ 3 รอบล่าสุด
+// @version      8.0
+// @description  เลื่อนลงอัตโนมัติเมื่อถึงท้ายแชท + หยุดเมื่อเลื่อนขึ้น + เลือกจำนวนแชทล่าสุดที่แสดงได้
 // @match        *://*vertexaisearch.cloud.google/*
 // @grant        none
 // ==/UserScript==
@@ -13,10 +13,9 @@
     if (window.top !== window.self) return;
     if (location.href.indexOf('vertexaisearch') === -1) return;
 
-    const KEEP_LAST_TURNS = 3;
+    let keepLastTurns = 3;
 
     let scrollTimer = null;
-    let cleanTimer = null;
 
     // ปุ่มที่ 1: เลื่อนลงล่างสุด
     const scrollBtn = document.createElement('button');
@@ -38,25 +37,42 @@
         boxShadow: '0 4px 12px rgba(0,0,0,0.35)'
     });
 
-    // ปุ่มที่ 2: Auto ซ่อนแชทเก่า
-    const cleanBtn = document.createElement('button');
-    cleanBtn.textContent = '🧹 Auto ลบแชทเก่า: ปิด (แสดงครบทั้งหมด)';
-    Object.assign(cleanBtn.style, {
+    // จำนวนรอบแชทล่าสุดที่ต้องการแสดง
+    const cleanControl = document.createElement('label');
+    cleanControl.textContent = '🧹 แสดงแชทล่าสุด ';
+    Object.assign(cleanControl.style, {
         position: 'fixed',
         bottom: '72px',
         right: '24px',
         zIndex: '2147483647',
-        padding: '10px 16px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+        padding: '8px 12px',
         borderRadius: '8px',
-        border: 'none',
         background: '#4b5563',
         color: '#ffffff',
-        cursor: 'pointer',
         fontSize: '13px',
         fontWeight: 'bold',
         fontFamily: 'sans-serif',
         boxShadow: '0 4px 12px rgba(0,0,0,0.35)'
     });
+    const keepTurnsInput = document.createElement('input');
+    keepTurnsInput.type = 'number';
+    keepTurnsInput.required = true;
+    keepTurnsInput.min = '1';
+    keepTurnsInput.step = '1';
+    keepTurnsInput.value = String(keepLastTurns);
+    keepTurnsInput.setAttribute('aria-label', 'จำนวนรอบแชทล่าสุดที่ต้องการแสดง');
+    Object.assign(keepTurnsInput.style, {
+        width: '56px',
+        padding: '4px',
+        border: 'none',
+        borderRadius: '4px',
+        fontSize: '14px',
+        textAlign: 'center'
+    });
+    cleanControl.appendChild(keepTurnsInput);
 
     // ค้นหา Element ทะลุทุกชั้น #shadow-root
     function querySelectorAllDeep(selector, root = document) {
@@ -114,6 +130,21 @@
         scrollBtn.style.background = '#2563eb';
     }
 
+    function isChatAtBottom() {
+        const scrollers = querySelectorAllDeep('.chat-mode-scroller');
+        if (scrollers.length > 0) {
+            return scrollers.some((scroller) =>
+                scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2
+            );
+        }
+        const scrollTop = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop;
+        const scrollHeight = Math.max(
+            document.documentElement.scrollHeight,
+            document.body.scrollHeight
+        );
+        return scrollTop + window.innerHeight >= scrollHeight - 2;
+    }
+
     scrollBtn.addEventListener('click', () => {
         if (scrollTimer) {
             stopScroll();
@@ -122,10 +153,14 @@
         }
     });
 
-    // หยุดเลื่อนอัตโนมัติทันที เมื่อหมุนลูกกลิ้งเมาส์ขึ้น
+    // เริ่มเลื่อนอัตโนมัติเมื่อหมุนลงจนถึงท้ายแชท และหยุดเมื่อหมุนขึ้น
     window.addEventListener('wheel', (e) => {
         if (scrollTimer && e.deltaY < 0) {
             stopScroll();
+        } else if (!scrollTimer && e.deltaY > 0) {
+            setTimeout(() => {
+                if (!scrollTimer && isChatAtBottom()) startScroll();
+            }, 120);
         }
     }, { capture: true, passive: true });
 
@@ -167,17 +202,13 @@
     }, true);
 
     // =========================================================
-    // 2. ระบบซ่อนแชทเก่า เหลือ 3 รอบล่าสุด (div.turn[data-turn-id])
+    // 2. ระบบซ่อนแชทเก่าตามจำนวนรอบล่าสุดที่เลือก (div.turn[data-turn-id])
     // =========================================================
     function cleanOldTurns() {
         const turns = querySelectorAllDeep('div.turn[data-turn-id]');
-        if (turns.length === 0) {
-            updateCleanBtnUI(0, 0);
-            return;
-        }
+        if (turns.length === 0) return;
 
-        const keepStartIndex = Math.max(0, turns.length - KEEP_LAST_TURNS);
-        let hiddenCount = 0;
+        const keepStartIndex = Math.max(0, turns.length - keepLastTurns);
 
         for (let i = 0; i < turns.length; i++) {
             const turnEl = turns[i];
@@ -185,52 +216,27 @@
                 if (turnEl.style.display !== 'none') {
                     turnEl.style.setProperty('display', 'none', 'important');
                 }
-                hiddenCount++;
             } else {
                 if (turnEl.style.display === 'none') {
                     turnEl.style.removeProperty('display');
                 }
             }
         }
-
-        updateCleanBtnUI(hiddenCount, turns.length - hiddenCount);
     }
 
-    function restoreAllTurns() {
-        const turns = querySelectorAllDeep('div.turn[data-turn-id]');
-        for (const turnEl of turns) {
-            if (turnEl.style.display === 'none') {
-                turnEl.style.removeProperty('display');
-            }
-        }
-    }
-
-    function updateCleanBtnUI(hiddenCount = 0, visibleCount = KEEP_LAST_TURNS) {
-        if (cleanTimer) {
-            cleanBtn.textContent = `🧹 Auto ลบแชทเก่า: เปิด (ซ่อน ${hiddenCount} / เหลือ ${visibleCount})`;
-            cleanBtn.style.background = '#059669';
-        } else {
-            cleanBtn.textContent = '🧹 Auto ลบแชทเก่า: ปิด (แสดงครบทั้งหมด)';
-            cleanBtn.style.background = '#4b5563';
-        }
-    }
-
-    cleanBtn.addEventListener('click', () => {
-        if (cleanTimer) {
-            clearInterval(cleanTimer);
-            cleanTimer = null;
-            restoreAllTurns();
-            updateCleanBtnUI();
+    keepTurnsInput.addEventListener('change', () => {
+        if (!keepTurnsInput.reportValidity()) {
+            keepTurnsInput.value = String(keepLastTurns);
             return;
         }
+        keepLastTurns = keepTurnsInput.valueAsNumber;
         cleanOldTurns();
-        cleanTimer = setInterval(cleanOldTurns, 1200);
     });
 
     const mountButtons = () => {
         if (document.body) {
             if (!document.body.contains(scrollBtn)) document.body.appendChild(scrollBtn);
-            if (!document.body.contains(cleanBtn)) document.body.appendChild(cleanBtn);
+            if (!document.body.contains(cleanControl)) document.body.appendChild(cleanControl);
         }
     };
 
@@ -240,4 +246,6 @@
         window.addEventListener('DOMContentLoaded', mountButtons);
     }
     setInterval(mountButtons, 1000);
+    cleanOldTurns();
+    setInterval(cleanOldTurns, 1200);
 })();
